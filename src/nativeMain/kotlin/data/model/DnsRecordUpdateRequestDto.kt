@@ -4,7 +4,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class DnsRecordUpdateRequestDto(
-    val id: String,
     val type: DnsRecordTypeEnumDto,
     val name: String,
     val content: String,

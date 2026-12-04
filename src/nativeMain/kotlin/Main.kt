@@ -1,241 +1,165 @@
+import cli.CliAction
+import cli.CliParser
+import config.BuildConfig
 import config.Config
-import config.EMBEDDED_CA_BUNDLE
 import data.CloudflareServiceImpl
 import data.IpifyServiceImpl
 import domain.CloudflareDDNSController
 import domain.SynologyException
-import domain.SynologyInput
 import domain.SynologyOutput
 import io.ktor.client.*
 import io.ktor.client.engine.curl.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.contentnegotiation.*
+import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.convert
 import kotlinx.cinterop.toKString
-import kotlinx.cinterop.usePinned
-import kotlinx.coroutines.*
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import platform.posix.*
-import kotlin.system.exitProcess
-
-private var debugMode = false
-
-@OptIn(ExperimentalForeignApi::class)
-private fun printStderr(message: String) {
-    val bytes = (message + "\n").encodeToByteArray()
-    bytes.usePinned { pinned ->
-        write(2, pinned.addressOf(0), bytes.size.convert())
-    }
-}
-
-private fun debug(message: String) {
-    if (debugMode) printStderr("[DEBUG] $message")
-}
-
-@OptIn(ExperimentalForeignApi::class)
-private fun getSystemInfo(): String {
-    val os = runCommand("uname -s") ?: "Unknown"
-    val release = runCommand("uname -r") ?: ""
-    val machine = runCommand("uname -m") ?: "Unknown"
-    val arch = when (machine) {
-        "x86_64", "amd64" -> "x86_64"
-        "aarch64", "arm64" -> "ARM64"
-        "armv7l" -> "ARM32"
-        else -> machine
-    }
-    return "$os $release ($arch)"
-}
-
-@OptIn(ExperimentalForeignApi::class)
-private fun runCommand(command: String): String? {
-    val fp = popen(command, "r") ?: return null
-    val buffer = ByteArray(256)
-    val result = buffer.usePinned { pinned ->
-        val read = fgets(pinned.addressOf(0), buffer.size, fp)
-        read?.toKString()?.trim()
-    }
-    pclose(fp)
-    return result
-}
+import platform.posix.getenv
+import system.StderrDebugLogger
+import system.SystemInfo
+import system.TempCaBundle
 
 /**
- * Writes the embedded Mozilla CA bundle to a temporary file.
- * Returns the path to the temp file, or null if writing fails.
+ * Synology DDNS native agent for Cloudflare.
+ *
+ * From /etc.defaults/ddns_provider.conf:
+ *   Parameters passed by Synology: ($1=username/hostnames, $2=password/token, $3=hostname, $4=ip)
+ *   Status codes printed to stdout: good, nochg, nohost, abuse, notfqdn, badauth, 911, badagent, badresolv, badconn, badparam
  */
 @OptIn(ExperimentalForeignApi::class)
-private fun writeEmbeddedCaBundleToTempFile(): String? {
-    val tmpDir = getenv("TMPDIR")?.toKString() ?: "/tmp"
-    val path = "$tmpDir/ktor_cacert.pem"
-    val fd = fopen(path, "w") ?: run {
-        debug("Failed to open $path for writing")
-        return null
-    }
-    try {
-        val bytes = EMBEDDED_CA_BUNDLE.encodeToByteArray()
-        bytes.usePinned { pinned ->
-            fwrite(pinned.addressOf(0), 1u.convert(), bytes.size.convert(), fd)
-        }
-        debug("Embedded CA bundle written to $path (${bytes.size} bytes)")
-    } finally {
-        fclose(fd)
-    }
-    return path
-}
-
-/**
- * From /etc.defaults/ddns_provider.conf
- * Input:
- *    1. DynDNS style request:
- *       modulepath = DynDNS
- *       queryurl = [Update URL]?[Query Parameters]
- *
- *    2. Self-defined module:
- *       modulepath = /sbin/xxxddns
- *       queryurl = DDNS_Provider_Name
- *
- *       Our service will assign parameters in the following order when calling module:
- *           ($1=username, $2=password, $3=hostname, $4=ip)
- *
- * Output:
- *    When you write your own module, you can use the following words to tell user what happen by print it.
- *    You can use your own message, but there is no multiple-language support.
- *
- *       good -  Update successfully.
- *       nochg - Update successfully but the IP address have not changed.
- *       nohost - The hostname specified does not exist in this user account.
- *       abuse - The hostname specified is blocked for update abuse.
- *       notfqdn - The hostname specified is not a fully-qualified domain name.
- *       badauth - Authenticate failed.
- *       911 - There is a problem or scheduled maintenance on provider side
- *       badagent - The user agent sent bad request(like HTTP method/parameters is not permitted)
- *       badresolv - Failed to connect to  because failed to resolve provider address.
- *       badconn - Failed to connect to provider because connection timeout.
- *
- * Debug mode:
- *       Append --debug as the last argument to enable verbose diagnostic output to stderr.
- *       Example: ./KTSynologyDDNSCloudflareMultidomain.kexe "hostname" "token" "any" "ip" --debug
- */
-
 fun main(args: Array<String>) = runBlocking {
-    debugMode = args.any { it == "--debug" }
-    val filteredArgs = args.filter { it != "--debug" }
+    val envToken = getenv(Config.ENV_CLOUDFLARE_API_TOKEN)?.toKString()
 
-    debug("Debug mode enabled")
-    debug("System: ${getSystemInfo()}")
-    debug("Arguments (${filteredArgs.size}): [${filteredArgs.mapIndexed { i, a ->
-        if (i == 1) "****" else a
-    }.joinToString(", ")}]")
+    when (val action = CliParser.parse(args, envToken)) {
+        is CliAction.ShowVersion -> {
+            println(CliParser.versionText())
+            return@runBlocking
+        }
 
-    val httpClient = HttpClient(Curl) {
-        expectSuccess = true
-        engine {
-            val embeddedPath = writeEmbeddedCaBundleToTempFile()
-            if (embeddedPath != null) {
-                caInfo = embeddedPath
-                debug("CA bundle: $embeddedPath")
-            } else {
-                debug("WARNING: Failed to write CA bundle to temp file, TLS verification may fail")
-            }
+        is CliAction.ShowHelp -> {
+            println(CliParser.helpText())
+            return@runBlocking
         }
-        headers {
-            append(HttpHeaders.ContentType, ContentType.Application.Json)
-        }
-        install(HttpTimeout) {
-            requestTimeoutMillis = Config.REQUEST_TIMEOUT_MILLIS
-            connectTimeoutMillis = Config.CONNECT_TIMEOUT_MILLIS
-        }
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-            })
-        }
-    }
 
-    try {
-        val ipifyService = IpifyServiceImpl(httpClient)
-
-        val synologyInput = if (filteredArgs.size >= 4) {
-            SynologyInput(
-                cloudflareApiKey = filteredArgs[1],
-                hostnameList = filteredArgs[0], // we use the username field to pass the hostname list
-                ip = filteredArgs[3], // synology passes the ipv4 address
-            )
-        } else if (filteredArgs.size == 2) {
-            SynologyInput(
-                cloudflareApiKey = filteredArgs[1],
-                hostnameList = filteredArgs[0],
-                ip = try {
-                    debug("Fetching IPv4 address from ipify...")
-                    val ip = ipifyService.getIpV4().ip
-                    debug("IPv4 address: $ip")
-                    ip
-                } catch (e: Exception) {
-                    debug("Failed to fetch IPv4: ${e::class.simpleName} - ${e.message}")
-                    println(SynologyOutput.BAD_CONN)
-                    exitProcess(0)
-                }
-            )
-        } else {
-            debug("Invalid number of arguments: ${filteredArgs.size}")
+        is CliAction.Invalid -> {
+            val logger = StderrDebugLogger(action.debug)
+            logger.debug("Agent version: ${BuildConfig.APP_VERSION}")
+            logger.debug("System: ${SystemInfo.describe()}")
+            logger.debug(action.reason)
             println(SynologyOutput.BAD_PARAMS)
-            exitProcess(0)
+            return@runBlocking
         }
 
-        debug("Hostnames: ${synologyInput.hostnameList}")
-        debug("IPv4: ${synologyInput.ip}")
+        is CliAction.Run -> {
+            val logger = StderrDebugLogger(action.debug)
+            logger.debug("Debug mode enabled (version ${BuildConfig.APP_VERSION})")
+            logger.debug("System: ${SystemInfo.describe()}")
+            logger.debug("Hostnames: ${action.hostnames}")
+            logger.debug("Token source: ${if (!envToken.isNullOrBlank() && action.apiToken == envToken.trim()) Config.ENV_CLOUDFLARE_API_TOKEN else "CLI argument"} (****)")
 
-        val ipv6 = try {
-            debug("Fetching IPv6 address from ipify...")
-            val ip = ipifyService.getIpV6().ip
-            debug("IPv6 address: $ip")
-            ip
-        } catch (e: Exception) {
-            debug("IPv6 not available: ${e::class.simpleName} - ${e.message}")
-            null
-        }
+            val tempCaBundle = TempCaBundle.create(logger = logger)
+            val httpClient = HttpClient(Curl) {
+                expectSuccess = true
+                engine {
+                    if (tempCaBundle != null) {
+                        caInfo = tempCaBundle.path
+                        logger.debug("CA bundle: ${tempCaBundle.path}")
+                    } else {
+                        logger.debug("WARNING: Failed to write CA bundle to temp file, TLS verification may fail")
+                    }
+                }
+                install(DefaultRequest) {
+                    header(HttpHeaders.UserAgent, Config.USER_AGENT)
+                }
+                install(HttpTimeout) {
+                    requestTimeoutMillis = Config.REQUEST_TIMEOUT_MILLIS
+                    connectTimeoutMillis = Config.CONNECT_TIMEOUT_MILLIS
+                }
+                install(ContentNegotiation) {
+                    json(Json {
+                        ignoreUnknownKeys = true
+                    })
+                }
+            }
 
-        val controller = CloudflareDDNSController(
-            cloudflareService = CloudflareServiceImpl(
-                httpClient = httpClient,
-                cloudflareApiKey = synologyInput.cloudflareApiKey
-            ),
-            ipv4 = synologyInput.ip,
-            ipv6 = ipv6,
-            hostnameList = synologyInput.hostnameList
-        )
+            try {
+                val ipifyService = IpifyServiceImpl(httpClient)
 
-        try {
-            debug("Step 1/4: Verifying Cloudflare API token...")
-            controller.verifyToken()
-            debug("Step 1/4: Token verified successfully")
+                val ipv4 = action.ipv4 ?: try {
+                    logger.debug("Fetching IPv4 address from ipify...")
+                    val detectedIp = ipifyService.getIpV4().ip.trim()
+                    logger.debug("IPv4 address: $detectedIp")
+                    detectedIp
+                } catch (e: Exception) {
+                    logger.debug("Failed to fetch IPv4: ${e::class.simpleName} - ${e.message}")
+                    println(SynologyOutput.BAD_CONN)
+                    return@runBlocking
+                }
 
-            debug("Step 2/4: Matching hostnames with Cloudflare zones...")
-            controller.matchHostnamesWithZones()
-            debug("Step 2/4: Matched ${controller.getDnsRecordListRequest().size} DNS record request(s)")
+                logger.debug("IPv4: $ipv4")
 
-            debug("Step 3/4: Fetching existing DNS records...")
-            controller.setDnsRecords()
-            debug("Step 3/4: Found ${controller.getDnsRecordList().size} DNS record(s) to update")
+                val ipv6 = try {
+                    logger.debug("Fetching IPv6 address from ipify...")
+                    val detectedIp = ipifyService.getIpV6().ip.trim()
+                    logger.debug("IPv6 address: $detectedIp")
+                    detectedIp
+                } catch (e: Exception) {
+                    logger.debug("IPv6 not available: ${e::class.simpleName} - ${e.message}")
+                    null
+                }
 
-            debug("Step 4/4: Updating DNS records...")
-            controller.updateDnsRecords()
-        } catch (e: SynologyException) {
-            e.detail?.let { debug(it) }
-            println(e.message)
-        } catch (e: Exception) {
-            debug("Unexpected error: ${e::class.simpleName} - ${e.message}")
-            if (e.message?.contains("SSL") == true || e.message?.contains("certificate") == true) {
-                debug("TLS verification failed. Hint: Ensure CA certificates are installed (e.g., ca-certificates package)")
-                println(SynologyOutput.BAD_CONN)
-            } else {
-                println(SynologyOutput.UNKNOWN_ERROR)
+                val controller = CloudflareDDNSController(
+                    cloudflareService = CloudflareServiceImpl(
+                        httpClient = httpClient,
+                        cloudflareApiKey = action.apiToken,
+                    ),
+                    ipv4 = ipv4,
+                    ipv6 = ipv6,
+                    hostnameList = action.hostnames,
+                    logger = logger,
+                )
+
+                try {
+                    logger.debug("Step 1/4: Verifying Cloudflare API token...")
+                    controller.verifyToken()
+                    logger.debug("Step 1/4: Token verified successfully")
+
+                    logger.debug("Step 2/4: Matching hostnames with Cloudflare zones...")
+                    controller.matchHostnamesWithZones()
+                    logger.debug("Step 2/4: Matched ${controller.getDnsRecordListRequest().size} DNS record request(s)")
+
+                    logger.debug("Step 3/4: Fetching existing DNS records...")
+                    controller.setDnsRecords()
+                    logger.debug(
+                        "Step 3/4: Found ${controller.getDnsRecordList().size} DNS record(s) " +
+                            "(${controller.getRecordsPendingUpdate().size} need update)",
+                    )
+
+                    logger.debug("Step 4/4: Updating DNS records...")
+                    val status = controller.updateDnsRecords()
+                    logger.debug("Step 4/4: Finished with status '$status'")
+                    println(status)
+                } catch (e: SynologyException) {
+                    e.detail?.let { logger.debug(it) }
+                    println(e.message)
+                } catch (e: Exception) {
+                    logger.debug("Unexpected error: ${e::class.simpleName} - ${e.message}")
+                    val message = e.message.orEmpty()
+                    if (message.contains("SSL", ignoreCase = true) || message.contains("certificate", ignoreCase = true)) {
+                        logger.debug("TLS verification failed. Hint: Ensure CA certificates are installed or check network TLS interception")
+                        println(SynologyOutput.BAD_CONN)
+                    } else {
+                        println(SynologyOutput.UNKNOWN_ERROR)
+                    }
+                }
+            } finally {
+                httpClient.close()
+                tempCaBundle?.close()
             }
         }
-    } finally {
-        httpClient.close()
     }
 }
