@@ -1,4 +1,5 @@
 site/
+.venv/
 .idea/
 .gradle/
 .kotlin/

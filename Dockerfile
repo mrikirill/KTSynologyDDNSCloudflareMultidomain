@@ -1,29 +1,27 @@
-# Use a base image with Gradle 8.11.1 and JDK 21
-FROM gradle:8.11.1-jdk21 as builder
+# Use a base image with Gradle 9.8.1 and JDK 21
+FROM gradle:9.8.1-jdk21 AS builder
 ARG TARGETARCH
+ARG APP_VERSION=1.5.0
 
-# Set the working directory inside the container
 WORKDIR /workspace
 
-# Copy the entire project into the working directory
+# Install libcurl headers required by Ktor Curl engine
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libcurl4-openssl-dev && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY . .
-
-# Ensure that gradlew has execute permissions
-RUN chmod +x ./gradlew
-
-# Install any additional dependencies needed for the build (e.g., libcurl)
-RUN apt-get update && apt-get install -y libcurl4-openssl-dev
-
-# Create output directory for artifacts
-RUN mkdir -p /workspace/build_output
+RUN chmod +x ./gradlew && mkdir -p /workspace/build_output
 
 # Build based on the target architecture
 RUN if [ "$TARGETARCH" = "amd64" ]; then \
-        ./gradlew build -PtargetPlatform=linuxX64 && \
+        ./gradlew linkReleaseExecutableNative --no-daemon -PtargetPlatform=linuxX64 -PappVersion="$APP_VERSION" && \
         mv build/bin/native/releaseExecutable/KTSynologyDDNSCloudflareMultidomain.kexe /workspace/build_output/KTSynologyDDNSCloudflareMultidomainLinuxX64.kexe; \
     elif [ "$TARGETARCH" = "arm64" ]; then \
-        ./gradlew build -PtargetPlatform=linuxArm64 && \
+        ./gradlew linkReleaseExecutableNative --no-daemon -PtargetPlatform=linuxArm64 -PappVersion="$APP_VERSION" && \
         mv build/bin/native/releaseExecutable/KTSynologyDDNSCloudflareMultidomain.kexe /workspace/build_output/KTSynologyDDNSCloudflareMultidomainLinuxArm64.kexe; \
+    else \
+        echo "Unsupported TARGETARCH: $TARGETARCH" >&2 && exit 1; \
     fi
 
 # Export stage
