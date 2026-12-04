@@ -1,5 +1,4 @@
 import data.CloudflareServiceImpl
-import data.IpifyServiceImpl
 import data.model.DnsRecordTypeEnumDto
 import domain.CloudflareDDNSController
 import domain.SynologyException
@@ -11,298 +10,215 @@ import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import system.Logger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class CloudflareDDNSControllerTest {
-    private val mockEngine = MockEngine { request ->
-        when (request.url.fullPath) {
-            "/client/v4/user/tokens/verify" -> {
-                if (request.headers[HttpHeaders.Authorization] == "Bearer cloudflareApiKey") {
-                    respond(
-                        content = """
-                    {
-                      "errors": [],
-                      "messages": [],
-                      "success": true,
-                      "result": {
-                        "expires_on": "2020-01-01T00:00:00Z",
-                        "id": "ed17574386854bf78a67040be0a770b0",
-                        "not_before": "2018-07-01T05:20:00Z",
-                        "status": "active"
-                      }
+    private var patchRequestsCount = 0
+
+    private fun createClient(
+        tokenStatus: String = "active",
+        verifyHttpStatus: HttpStatusCode = HttpStatusCode.OK,
+        zonesJson: String? = null,
+    ): HttpClient {
+        patchRequestsCount = 0
+        val engine = MockEngine { request ->
+            when (request.url.fullPath) {
+                "/client/v4/user/tokens/verify" -> {
+                    if (verifyHttpStatus != HttpStatusCode.OK) {
+                        respondError(verifyHttpStatus)
+                    } else if (request.headers[HttpHeaders.Authorization] == "Bearer cloudflareApiKey") {
+                        respond(
+                            content = """
+                                {
+                                  "errors": [],
+                                  "messages": [],
+                                  "success": true,
+                                  "result": {
+                                    "id": "ed17574386854bf78a67040be0a770b0",
+                                    "status": "$tokenStatus"
+                                  }
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    } else {
+                        respondError(HttpStatusCode.Unauthorized)
                     }
-                """.trimIndent(),
-                        status = HttpStatusCode.OK,
-                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    )
                 }
-                else {
-                    respondError(HttpStatusCode.BadRequest)
-                }
-            }
-            "/client/v4/zones?per_page=50&status=active" -> respond(
-                content = """
-                    {
-                      "errors": [],
-                      "messages": [],
-                      "success": true,
-                      "result_info": {
-                        "count": 1,
-                        "page": 1,
-                        "per_page": 50,
-                        "total_count": 2000
-                      },
-                      "result": [
+
+                "/client/v4/zones?per_page=50&status=active" -> respond(
+                    content = zonesJson ?: """
                         {
-                          "account": {
-                            "id": "023e105f4ecef8ad9ca31a8372d0c353",
-                            "name": "Example Account Name"
+                          "errors": [],
+                          "messages": [],
+                          "success": true,
+                          "result_info": {
+                            "count": 2,
+                            "page": 1,
+                            "per_page": 50,
+                            "total_count": 2,
+                            "total_pages": 1
                           },
-                          "activated_on": "2014-01-02T00:01:00.12345Z",
-                          "created_on": "2014-01-01T05:20:00.12345Z",
-                          "development_mode": 7200,
-                          "id": "mock-zone-id",
-                          "meta": {
-                            "cdn_only": true,
-                            "custom_certificate_quota": 1,
-                            "dns_only": true,
-                            "foundation_dns": true,
-                            "page_rule_quota": 100,
-                            "phishing_detected": false,
-                            "step": 2
-                          },
-                          "modified_on": "2014-01-01T05:20:00.12345Z",
-                          "name": "osome.dev",
-                          "name_servers": [
-                            "bob.ns.cloudflare.com",
-                            "lola.ns.cloudflare.com"
-                          ],
-                          "original_dnshost": "NameCheap",
-                          "original_name_servers": [
-                            "ns1.originaldnshost.com",
-                            "ns2.originaldnshost.com"
-                          ],
-                          "original_registrar": "GoDaddy",
-                          "owner": {
-                            "id": "023e105f4ecef8ad9ca31a8372d0c353",
-                            "name": "Example Org",
-                            "type": "organization"
-                          },
-                          "vanity_name_servers": [
-                            "ns1.example.com",
-                            "ns2.example.com"
+                          "result": [
+                            { "id": "mock-zone-id", "name": "osome.dev" },
+                            { "id": "sub-zone-id", "name": "sub.osome.dev" }
                           ]
                         }
-                      ]
-                    }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-            )
-            "/client/v4/zones/mock-zone-id/dns_records?type=A&name=osome.dev" -> respond(
-                content = """
-                    {
-                    "result": [
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/client/v4/zones/mock-zone-id/dns_records?type=A&name=osome.dev" -> respond(
+                    content = """
                         {
-                            "id": "mock-dns-record-id",
-                            "zone_id": "mock-zone-id",
-                            "zone_name": "osome.dev",
-                            "name": "osome.dev",
-                            "type": "A",
-                            "content": "1.2.3.4",
-                            "proxiable": true,
-                            "proxied": true,
-                            "ttl": 1,
-                            "meta": {
-                                "auto_added": false,
-                                "managed_by_apps": false,
-                                "managed_by_argo_tunnel": false
-                            },
-                            "comment": null,
-                            "tags": [],
-                            "created_on": "2024-03-15T02:23:16.702904Z",
-                            "modified_on": "2024-03-15T02:23:16.702904Z"
+                          "result": [
+                            {
+                              "id": "mock-dns-record-id",
+                              "zone_id": "mock-zone-id",
+                              "name": "osome.dev",
+                              "type": "A",
+                              "content": "1.2.3.4",
+                              "proxied": true,
+                              "ttl": 1
+                            }
+                          ],
+                          "success": true,
+                          "errors": []
                         }
-                    ],
-                    "success": true,
-                    "errors": [],
-                    "messages": [],
-                    "result_info": {
-                        "page": 1,
-                        "per_page": 100,
-                        "count": 1,
-                        "total_count": 1,
-                        "total_pages": 1
-                    }
-                }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-            )
-            "/client/v4/zones/mock-zone-id/dns_records?type=A&name=fail.osome.dev" -> respond(
-                content = """
-                    {
-                    "result": [
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/client/v4/zones/mock-zone-id/dns_records?type=A&name=fail.osome.dev" -> respond(
+                    content = """
                         {
-                            "id": "fail-dns-record-id",
-                            "zone_id": "mock-zone-id",
-                            "zone_name": "osome.dev",
-                            "name": "fail.osome.dev",
-                            "type": "A",
-                            "content": "1.2.3.4",
-                            "proxiable": true,
-                            "proxied": true,
-                            "ttl": 1,
-                            "meta": {},
-                            "comment": null,
-                            "tags": [],
-                            "created_on": "2024-03-15T02:23:16.702904Z",
-                            "modified_on": "2024-03-15T02:23:16.702904Z"
+                          "result": [
+                            {
+                              "id": "fail-dns-record-id",
+                              "zone_id": "mock-zone-id",
+                              "name": "fail.osome.dev",
+                              "type": "A",
+                              "content": "1.2.3.4",
+                              "proxied": true,
+                              "ttl": 1
+                            }
+                          ],
+                          "success": true,
+                          "errors": []
                         }
-                    ],
-                    "success": true,
-                    "errors": [],
-                    "messages": [],
-                    "result_info": {
-                        "page": 1,
-                        "per_page": 100,
-                        "count": 1,
-                        "total_count": 1,
-                        "total_pages": 1
-                    }
-                }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-            )
-            "/client/v4/zones/mock-zone-id/dns_records?type=AAAA&name=osome.dev" -> respond(
-                content = """
-                    {
-                    "result": [
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/client/v4/zones/mock-zone-id/dns_records?type=AAAA&name=osome.dev" -> respond(
+                    content = """
                         {
-                            "id": "mock-dns-record-id",
-                            "zone_id": "mock-zone-id",
-                            "zone_name": "osome.dev",
-                            "name": "osome.dev",
-                            "type": "AAAA",
-                            "content": "2a00:1450:400f:80d::200e",
-                            "proxiable": true,
-                            "proxied": true,
-                            "ttl": 1,
-                            "meta": {
-                                "auto_added": false,
-                                "managed_by_apps": false,
-                                "managed_by_argo_tunnel": false
-                            },
-                            "comment": null,
-                            "tags": [],
-                            "created_on": "2024-03-15T02:23:16.702904Z",
-                            "modified_on": "2024-03-15T02:23:16.702904Z"
+                          "result": [
+                            {
+                              "id": "mock-dns-record-aaaa-id",
+                              "zone_id": "mock-zone-id",
+                              "name": "osome.dev",
+                              "type": "AAAA",
+                              "content": "2a00:1450:400f:80d::200e",
+                              "proxied": true,
+                              "ttl": 1
+                            }
+                          ],
+                          "success": true,
+                          "errors": []
                         }
-                    ],
-                    "success": true,
-                    "errors": [],
-                    "messages": [],
-                    "result_info": {
-                        "page": 1,
-                        "per_page": 100,
-                        "count": 1,
-                        "total_count": 1,
-                        "total_pages": 1
-                    }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                "/client/v4/zones/mock-zone-id/dns_records/mock-dns-record-id",
+                "/client/v4/zones/mock-zone-id/dns_records/mock-dns-record-aaaa-id" -> {
+                    patchRequestsCount++
+                    respond(
+                        content = """{"errors": [], "messages": [], "success": true}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
                 }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-            )
-            "/client/v4/zones/mock-zone-id/dns_records/mock-dns-record-id" -> respond(
-                content = """
-                    {
-                      "errors": [],
-                      "messages": [],
-                      "success": true,
-                      "result": {
-                        "content": "4.4.4.4",
-                        "name": "osome.dev",
-                        "proxied": true,
-                        "type": "A",
-                        "comment": "Domain verification record",
-                        "comment_modified_on": "2024-01-01T05:20:00.12345Z",
-                        "created_on": "2014-01-01T05:20:00.12345Z",
-                        "id": "mock-dns-record-id",
-                        "meta": {
-                          "auto_added": true,
-                          "source": "primary"
-                        },
-                        "modified_on": "2014-01-01T05:20:00.12345Z",
-                        "proxiable": true,
-                        "tags": [],
-                        "tags_modified_on": "2025-01-01T05:20:00.12345Z",
-                        "ttl": 3600
-                      }
-                    }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-            )
-            "/client/v4/zones/mock-zone-id/dns_records/fail-dns-record-id" -> respond(
-                content = """
-                    {
-                      "errors": [{"code": 1000, "message": "Update failed"}],
-                      "messages": [],
-                      "success": false,
-                      "result": null
-                    }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-            )
-            else -> respondError(HttpStatusCode.InternalServerError)
+
+                "/client/v4/zones/mock-zone-id/dns_records/fail-dns-record-id" -> {
+                    patchRequestsCount++
+                    respond(
+                        content = """
+                            {
+                              "errors": [{"code": 1038, "message": "Update failed"}],
+                              "messages": [],
+                              "success": false,
+                              "result": null
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+
+                else -> respond(
+                    content = """{"result": [], "success": true, "errors": []}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            }
+        }
+
+        return HttpClient(engine) {
+            expectSuccess = true
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
         }
     }
 
-    private val client = HttpClient(mockEngine) {
-        expectSuccess = true
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-            })
-        }
-    }
-
-    private val cloudflareService = CloudflareServiceImpl(
-        client,
-        "cloudflareApiKey"
-    )
-
-    private val cloudflareServiceFailedToken = CloudflareServiceImpl(
-        client,
-        "cloudflareApiKeyFailed"
-    )
+    private val cloudflareService = CloudflareServiceImpl(createClient(), "cloudflareApiKey")
 
     @Test
-    fun `GIVEN CloudflareDDNSController with incorrect Cloudflare token WHEN the request is failed AND system exit and SynologyOutput AUTH_FAILED`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareServiceFailedToken,
-            ipv6 = null,
-            hostnameList = "example.com",
-            ipv4 = "1.2.3.4"
-        )
-        val exception = assertFailsWith<SynologyException> {
-            controller.verifyToken()
-        }
+    fun `invalid API token throws AUTH_FAILED`() = runBlocking {
+        val service = CloudflareServiceImpl(createClient(), "invalidKey")
+        val controller = CloudflareDDNSController(service, ipv4 = "1.2.3.4", ipv6 = null, hostnameList = "example.com")
+        val exception = assertFailsWith<SynologyException> { controller.verifyToken() }
         assertEquals(SynologyOutput.AUTH_FAILED, exception.message)
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with 4 domains without ipv6 WHEN the request is successful THEN return matched DNS record list with hostnameList`() = runBlocking {
+    fun `expired API token throws AUTH_FAILED`() = runBlocking {
+        val service = CloudflareServiceImpl(createClient(tokenStatus = "expired"), "cloudflareApiKey")
+        val controller = CloudflareDDNSController(service, ipv4 = "1.2.3.4", ipv6 = null, hostnameList = "osome.dev")
+        val exception = assertFailsWith<SynologyException> { controller.verifyToken() }
+        assertEquals(SynologyOutput.AUTH_FAILED, exception.message)
+    }
+
+    @Test
+    fun `500 server error during token verification throws DDNS_FAILED`() = runBlocking {
+        val service = CloudflareServiceImpl(
+            createClient(verifyHttpStatus = HttpStatusCode.InternalServerError),
+            "cloudflareApiKey",
+        )
+        val controller = CloudflareDDNSController(service, ipv4 = "1.2.3.4", ipv6 = null, hostnameList = "osome.dev")
+        val exception = assertFailsWith<SynologyException> { controller.verifyToken() }
+        assertEquals(SynologyOutput.DDNS_FAILED, exception.message)
+    }
+
+    @Test
+    fun `matches 3 of 4 hostnames without IPv6`() = runBlocking {
         val controller = CloudflareDDNSController(
             cloudflareService = cloudflareService,
             ipv6 = null,
             hostnameList = "osome.dev|api.osome.dev|*.osome.dev|example.com",
-            ipv4 = "1.2.3.4"
+            ipv4 = "1.2.3.4",
         )
         controller.verifyToken()
         controller.matchHostnamesWithZones()
@@ -310,12 +226,12 @@ class CloudflareDDNSControllerTest {
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with 4 domains with ipv6 WHEN the request is successful THEN return matched DNS record list with hostnameList`() = runBlocking {
+    fun `matches 6 requests for 3 matched hostnames with IPv6`() = runBlocking {
         val controller = CloudflareDDNSController(
             cloudflareService = cloudflareService,
             ipv6 = "2a00:1450:400f:80d::200e",
             hostnameList = "osome.dev|api.osome.dev|*.osome.dev|example.com",
-            ipv4 = "1.2.3.4"
+            ipv4 = "1.2.3.4",
         )
         controller.verifyToken()
         controller.matchHostnamesWithZones()
@@ -323,26 +239,99 @@ class CloudflareDDNSControllerTest {
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with 4 domains without ipv6 WHEN only 1 dns record is matched THEN return DNS record list with 1 record`() = runBlocking {
+    fun `substring lookalike domain does not match wrong zone`() = runBlocking {
         val controller = CloudflareDDNSController(
             cloudflareService = cloudflareService,
             ipv6 = null,
-            hostnameList = "osome.dev|api.osome.dev|*.osome.dev|example.com",
-            ipv4 = "1.2.3.4"
+            hostnameList = "notosome.dev|myosome.dev",
+            ipv4 = "1.2.3.4",
+        )
+        controller.verifyToken()
+        val exception = assertFailsWith<SynologyException> {
+            controller.matchHostnamesWithZones()
+        }
+        assertEquals(SynologyOutput.NO_HOSTNAME, exception.message)
+    }
+
+    @Test
+    fun `nested zone prefers most specific matching zone`() = runBlocking {
+        val controller = CloudflareDDNSController(
+            cloudflareService = cloudflareService,
+            ipv6 = null,
+            hostnameList = "api.sub.osome.dev|osome.dev",
+            ipv4 = "1.2.3.4",
+        )
+        controller.verifyToken()
+        controller.matchHostnamesWithZones()
+        val requests = controller.getDnsRecordListRequest()
+        assertEquals(2, requests.size)
+        assertEquals("sub-zone-id", requests.first { it.name == "api.sub.osome.dev" }.zoneId)
+        assertEquals("mock-zone-id", requests.first { it.name == "osome.dev" }.zoneId)
+    }
+
+    @Test
+    fun `normalizes uppercase hostnames whitespace trailing pipes and duplicates`() = runBlocking {
+        val controller = CloudflareDDNSController(
+            cloudflareService = cloudflareService,
+            ipv6 = null,
+            hostnameList = " OSOME.DEV. | osome.dev | ",
+            ipv4 = "1.2.3.4",
+        )
+        controller.verifyToken()
+        controller.matchHostnamesWithZones()
+        assertEquals(1, controller.getDnsRecordListRequest().size)
+        assertEquals("osome.dev", controller.getDnsRecordListRequest().first().name)
+    }
+
+    @Test
+    fun `unchanged IPv4 and IPv6 returns NO_CHANGE with zero PATCH requests`() = runBlocking {
+        val service = CloudflareServiceImpl(createClient(), "cloudflareApiKey")
+        val controller = CloudflareDDNSController(
+            cloudflareService = service,
+            ipv4 = "1.2.3.4",
+            ipv6 = "2a00:1450:400f:80d::200e",
+            hostnameList = "osome.dev",
         )
         controller.verifyToken()
         controller.matchHostnamesWithZones()
         controller.setDnsRecords()
-        assertEquals(1, controller.getDnsRecordList().size)
+        assertEquals(2, controller.getDnsRecordList().size)
+        assertEquals(0, controller.getRecordsPendingUpdate().size)
+
+        val status = controller.updateDnsRecords()
+        assertEquals(SynologyOutput.NO_CHANGE, status)
+        assertEquals(0, patchRequestsCount)
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with 3 domains without ipv6 WHEN 0 dns record is matched THEN exit with SynologyOutput DDNS_FAILED`() = runBlocking {
+    fun `changed IPv4 updates only changed record and returns SUCCESS`() = runBlocking {
+        val service = CloudflareServiceImpl(createClient(), "cloudflareApiKey")
+        val controller = CloudflareDDNSController(
+            cloudflareService = service,
+            ipv4 = "5.6.7.8",
+            ipv6 = "2a00:1450:400f:80d::200e",
+            hostnameList = "osome.dev",
+        )
+        controller.verifyToken()
+        controller.matchHostnamesWithZones()
+        controller.setDnsRecords()
+        assertEquals(2, controller.getDnsRecordList().size)
+        assertEquals(1, controller.getRecordsPendingUpdate().size)
+        assertEquals(DnsRecordTypeEnumDto.A, controller.getRecordsPendingUpdate().first().type)
+        assertEquals("5.6.7.8", controller.getRecordsPendingUpdate().first().content)
+
+        val status = controller.updateDnsRecords()
+        assertEquals(SynologyOutput.SUCCESS, status)
+        assertEquals(1, patchRequestsCount)
+    }
+
+    @Test
+    fun `zero matched DNS records throws DDNS_FAILED`() = runBlocking {
         val controller = CloudflareDDNSController(
             cloudflareService = cloudflareService,
             ipv6 = null,
             hostnameList = "api.osome.dev|*.osome.dev|example.com",
-            ipv4 = "1.2.3.4"
+            ipv4 = "1.2.3.4",
         )
         controller.verifyToken()
         controller.matchHostnamesWithZones()
@@ -353,50 +342,8 @@ class CloudflareDDNSControllerTest {
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with 4 domains with ipv6 WHEN only 1 dns record is matched THEN return DNS record list with 2 records`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
-            ipv6 = "2a00:1450:400f:80d::200e",
-            hostnameList = "osome.dev|api.osome.dev|*.osome.dev|example.com",
-            ipv4 = "1.2.3.4"
-        )
-        controller.verifyToken()
-        controller.matchHostnamesWithZones()
-        controller.setDnsRecords()
-        val dnsRecordList = controller.getDnsRecordList()
-        assertEquals(2, dnsRecordList.size)
-        assertEquals(DnsRecordTypeEnumDto.A, dnsRecordList.first().type)
-        assertEquals("1.2.3.4", dnsRecordList.first().content)
-        assertEquals(DnsRecordTypeEnumDto.AAAA, dnsRecordList.last().type)
-        assertEquals("2a00:1450:400f:80d::200e", dnsRecordList.last().content)
-    }
-
-    @Test
-    fun `GIVEN CloudflareDDNSController with 4 domains with ipv6 WHEN only 1 dns record is matched THEN update 1 dns record and exit with SynologyOutput SUCCESS`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
-            ipv6 = "2a00:1450:400f:80d::200e",
-            hostnameList = "osome.dev|api.osome.dev|*.osome.dev|example.com",
-            ipv4 = "1.2.3.4"
-        )
-        controller.verifyToken()
-        controller.matchHostnamesWithZones()
-        controller.setDnsRecords()
-        val exception = assertFailsWith<SynologyException> {
-            controller.updateDnsRecords()
-        }
-        assertEquals(SynologyOutput.SUCCESS, exception.message)
-    }
-
-    @Test
-    fun `GIVEN CloudflareDDNSController with empty hostname list WHEN matchHostnamesWithZones THEN throw SynologyException NO_HOSTNAME`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
-            ipv6 = null,
-            hostnameList = "",
-            ipv4 = "1.2.3.4"
-        )
-        controller.verifyToken()
+    fun `empty hostname list throws NO_HOSTNAME`() = runBlocking {
+        val controller = CloudflareDDNSController(cloudflareService, ipv4 = "1.2.3.4", ipv6 = null, hostnameList = " | ")
         val exception = assertFailsWith<SynologyException> {
             controller.matchHostnamesWithZones()
         }
@@ -404,42 +351,43 @@ class CloudflareDDNSControllerTest {
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with invalid hostname WHEN matchHostnamesWithZones THEN throw SynologyException HOSTNAME_INCORRECT`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
-            ipv6 = null,
-            hostnameList = "invalidhostname",
-            ipv4 = "1.2.3.4"
-        )
-        controller.verifyToken()
-        val exception = assertFailsWith<SynologyException> {
-            controller.matchHostnamesWithZones()
+    fun `invalid FQDNs throw HOSTNAME_INCORRECT`() = runBlocking {
+        val invalidHosts = listOf("invalidhostname", ".", "..", "-bad.com", "bad-.com", "foo bar.com", "*.com")
+        invalidHosts.forEach { badHost ->
+            val controller = CloudflareDDNSController(cloudflareService, ipv4 = "1.2.3.4", ipv6 = null, hostnameList = badHost)
+            val exception = assertFailsWith<SynologyException> {
+                controller.matchHostnamesWithZones()
+            }
+            assertEquals(SynologyOutput.HOSTNAME_INCORRECT, exception.message, "Expected HOSTNAME_INCORRECT for '$badHost'")
         }
-        assertEquals(SynologyOutput.HOSTNAME_INCORRECT, exception.message)
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with non-matching hostname WHEN matchHostnamesWithZones THEN throw SynologyException NO_HOSTNAME`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
-            ipv6 = null,
-            hostnameList = "nomatch.com",
-            ipv4 = "1.2.3.4"
-        )
-        controller.verifyToken()
-        val exception = assertFailsWith<SynologyException> {
-            controller.matchHostnamesWithZones()
-        }
-        assertEquals(SynologyOutput.NO_HOSTNAME, exception.message)
+    fun `valid FQDNs including wildcards pass validation`() {
+        val controller = CloudflareDDNSController(cloudflareService, ipv4 = "1.2.3.4", ipv6 = null, hostnameList = "")
+        assertTrue(controller.isHostnameFQDN("osome.dev"))
+        assertTrue(controller.isHostnameFQDN("sub.my-domain.com.au"))
+        assertTrue(controller.isHostnameFQDN("*.osome.dev"))
+        assertTrue(controller.isHostnameFQDN("*.sub.osome.dev"))
+        assertFalse(controller.isHostnameFQDN("*.*.osome.dev"))
+        assertFalse(controller.isHostnameFQDN("sub.*.osome.dev"))
     }
 
     @Test
-    fun `GIVEN CloudflareDDNSController with failing DNS record update WHEN updateDnsRecords THEN throw SynologyException BAD_HTTP_REQUEST`() = runBlocking {
+    fun `failing DNS record update throws BAD_HTTP_REQUEST and logs Cloudflare error`() = runBlocking {
+        val logs = mutableListOf<String>()
+        val logger = object : Logger {
+            override fun debug(message: String) {
+                logs += message
+            }
+        }
+        val service = CloudflareServiceImpl(createClient(), "cloudflareApiKey")
         val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
+            cloudflareService = service,
             ipv6 = null,
             hostnameList = "fail.osome.dev",
-            ipv4 = "1.2.3.4"
+            ipv4 = "9.9.9.9",
+            logger = logger,
         )
         controller.verifyToken()
         controller.matchHostnamesWithZones()
@@ -448,20 +396,6 @@ class CloudflareDDNSControllerTest {
             controller.updateDnsRecords()
         }
         assertEquals(SynologyOutput.BAD_HTTP_REQUEST, exception.message)
-    }
-
-    @Test
-    fun `GIVEN CloudflareDDNSController with mixed matching and non-matching hostnames WHEN matchHostnamesWithZones THEN return matched DNS record list for matching only`() = runBlocking {
-        val controller = CloudflareDDNSController(
-            cloudflareService = cloudflareService,
-            ipv6 = null,
-            hostnameList = "osome.dev|nomatch.com",
-            ipv4 = "1.2.3.4"
-        )
-        controller.verifyToken()
-        controller.matchHostnamesWithZones()
-        // Should match osome.dev (1 record) and ignore nomatch.com
-        assertEquals(1, controller.getDnsRecordListRequest().size)
-        assertEquals("osome.dev", controller.getDnsRecordListRequest().first().name)
+        assertTrue(logs.any { it.contains("1038") }, "Expected Cloudflare error code 1038 in debug logs: $logs")
     }
 }

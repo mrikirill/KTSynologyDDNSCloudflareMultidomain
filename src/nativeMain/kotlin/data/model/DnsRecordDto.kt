@@ -12,11 +12,10 @@ data class DnsRecordDto(
     val name: String,
     val content: String,
     val proxied: Boolean,
-    val ttl: Int
+    val ttl: Int,
 ) {
     fun toDnsRecordUpdateRequestDto(): DnsRecordUpdateRequestDto {
         return DnsRecordUpdateRequestDto(
-            id = id,
             type = type,
             name = name,
             content = content,
@@ -31,10 +30,10 @@ enum class DnsRecordTypeEnumDto {
     @SerialName("A")
     A,
     @SerialName("AAAA")
-    AAAA
+    AAAA,
 }
 
 @Serializable
 data class IpifyResponseDto(
-    val ip: String
+    val ip: String,
 )

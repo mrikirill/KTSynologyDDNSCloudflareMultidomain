@@ -1,6 +1,15 @@
 name: Installer tests
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   installer:
@@ -9,7 +18,7 @@ jobs:
       matrix:
         shell: [dash, 'busybox sh', bash]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install shell test tools
         run: sudo apt-get update && sudo apt-get install -y busybox shellcheck
       - name: Check POSIX shell compatibility

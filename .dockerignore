@@ -1,0 +1,13 @@
+.git
+.github
+.gradle
+.idea
+.kotlin
+.DS_Store
+build
+docs
+site
+tests
+*.md
+mkdocs.yml
+install.sh
