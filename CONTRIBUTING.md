@@ -1,95 +1,79 @@
 # Contributing to KTSynologyDDNSCloudflareMultidomain
 
-First off, thanks for taking the time to contribute! 🎉
+First off, thanks for taking the time to contribute!
 
-The following is a set of guidelines for contributing to this project. These are mostly guidelines, not rules. Use your best judgment, and feel free to propose changes to this document in a pull request.
+The following is a set of guidelines for contributing to this project. Use your best judgment, and feel free to propose changes to this document in a pull request.
 
 ## How Can I Contribute?
 
 ### Reporting Bugs
 
-This section guides you through submitting a bug report. Following these guidelines helps maintainers and the community understand your report, reproduce the behavior, and find related reports.
-
-- **Use a clear and descriptive title** for the issue to identify the problem.
-- **Describe the exact steps to reproduce the problem** in as much detail as possible.
-- **Provide specific examples** to demonstrate the steps.
-- **Describe the behavior you observed** after following the steps and point out what exactly is the problem with that behavior.
-- **Explain which behavior you expected to see** instead and why.
-- **Include logs** if possible (sanitize them to remove sensitive API keys or domains).
+- **Use a clear and descriptive title** identifying the issue.
+- **Describe the exact steps to reproduce** in as much detail as possible.
+- **Include your Synology model, DSM/SRM version, and agent version** (`--version`).
+- **Include sanitized `--debug` output** (the agent masks your API token automatically, but review logs before posting).
 
 ### Suggesting Enhancements
 
-This section guides you through submitting an enhancement suggestion, including completely new features and minor improvements to existing functionality.
-
-- **Use a clear and descriptive title** for the issue to identify the suggestion.
-- **Provide a step-by-step description of the suggested enhancement** in as much detail as possible.
-- **Explain why this enhancement would be useful** to most users.
+- **Use a clear and descriptive title** for the suggestion.
+- **Explain the use case** and why the enhancement would be useful to Synology DSM/SRM users.
 
 ### Pull Requests
 
-1.  Fork the repo and create your branch from `master`.
-2.  If you've added code that should be tested, add tests.
-3.  Ensure the test suite passes.
-4.  Make sure your code follows the existing code style.
-5.  Issue that pull request!
+1. Fork the repository and create your branch from `main`.
+2. Add or update unit tests (and installer tests when modifying `install.sh`).
+3. Ensure `./gradlew check`, `shellcheck --shell=sh install.sh`, and the installer tests pass.
+4. Keep code formatting consistent with `.editorconfig` and Kotlin official code style.
+5. Open a pull request against `main`.
 
 ## Development Setup
 
 ### Prerequisites
 
--   **JDK 21**: This project uses Java 21.
--   **Docker**: Required if you want to build Linux binaries on macOS or Windows.
+- **JDK 21** (e.g., Eclipse Temurin or Homebrew `openjdk@21`).
+- **`libcurl` headers** (`libcurl4-openssl-dev` on Debian/Ubuntu) for Ktor's Curl engine.
+- **Docker** (optional, required to cross-compile Linux x64/ARM64 binaries on macOS or Windows).
+- **Python 3** and **`shellcheck`** for installer testing.
 
-### Building Locally
+### Building & Testing Locally
 
-To build the project for your local machine (e.g., macOS):
-
-```bash
-./gradlew build
-```
-
-### Running Tests
-
-To run the unit tests:
-
-```bash
+```sh
+# Run Kotlin/Native unit tests
 ./gradlew check
+
+# Build the native executable for your host machine
+./gradlew build
 ```
 
 ### Testing the Installer
 
-Installer tests require Python 3 and the shell being tested, but no Synology
-device, root access, or network connection:
+Installer tests require Python 3 and the shell under test, with no Synology device, root access, or network connection:
 
 ```sh
-INSTALL_TEST_SHELL=dash PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 shellcheck --shell=sh install.sh
+INSTALL_TEST_SHELL=sh PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 ```
 
-CI also runs these tests with `INSTALL_TEST_SHELL='busybox sh'` and `bash`.
-The tests redirect installation paths into a temporary directory and stub
-architecture detection, downloads, and privilege elevation. They verify ARM64
-and x64 asset selection, permissions, provider configuration output, unsupported
-architectures, and download failure handling. They do not run the native agent
-or verify SRM's utilities, existing provider replacement, or DDNS integration.
+CI runs these tests across `dash`, `busybox sh`, and `bash`. The tests redirect installation paths into a temporary directory and stub architecture detection, downloads, checksums, and privilege elevation.
 
-For device QA, use the candidate `install.sh` (the `master` download command
-will only include the fix after it is merged). Record the model, SRM version,
-and `uname -m`; run `sudo sh install.sh`; confirm that Cloudflare appears in
-the DDNS provider list; then test a disposable DNS record and verify its value
-in Cloudflare. Share the installer output and DDNS result with credentials
-removed. Shell tests alone should not be reported as full SRM certification.
+For device QA on Synology DSM/SRM, test your candidate `install.sh`, record the model, OS version, and `uname -m`, verify Cloudflare appears in the DDNS provider list (or runs via Task Scheduler), and test updating a disposable DNS record.
 
 ### Building for Linux (Cross-Compilation)
 
-Since this is a Kotlin Native project, building Linux binaries on macOS requires Docker.
+Use Docker Buildx to build Linux release binaries on macOS or Windows:
 
-**For Linux X64 (Synology DSM):**
-```bash
-docker buildx build --platform linux/amd64 -t ktsynology-linux-x64 .
+```sh
+# Linux x86_64 (Synology DSM)
+docker buildx build --platform linux/amd64 --output type=local,dest=./dist/x64 .
+
+# Linux ARM64 (Synology SRM)
+docker buildx build --platform linux/arm64 --output type=local,dest=./dist/arm64 .
 ```
 
-**For Linux ARM64 (Synology SRM):**
-```bash
-docker buildx build --platform linux/arm64 -t ktsynology-linux-arm64 .
+### Building Documentation Locally
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install "mkdocs-material>=9.8,<10"
+.venv/bin/mkdocs build --strict
+.venv/bin/mkdocs serve
 ```

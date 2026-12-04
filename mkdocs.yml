@@ -1,7 +1,72 @@
-site_name: KTSynologyDDNSCloudflareMultidomain Documentation
-site_url: https://github.com/mrikirill/KTSynologyDDNSCloudflareMultidomain
+site_name: Synology DDNS Cloudflare Agent
+site_url: https://mrikirill.github.io/KTSynologyDDNSCloudflareMultidomain/
 repo_url: https://github.com/mrikirill/KTSynologyDDNSCloudflareMultidomain
+repo_name: mrikirill/KTSynologyDDNSCloudflareMultidomain
+edit_uri: edit/main/docs/
 site_author: mrikirill
-site_description: Native DDNS Cloudflare agent for Synology DSM and SRM with support for multidomains and subdomains
+site_description: Standalone native Cloudflare DDNS agent for Synology DSM and SRM with multi-domain, subdomain, wildcard, and IPv4/IPv6 dual-stack support.
+
 theme:
   name: material
+  custom_dir: docs/overrides
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: deep orange
+      accent: orange
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: deep orange
+      accent: orange
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/mrikirill/KTSynologyDDNSCloudflareMultidomain
+    - icon: fontawesome/solid/heart
+      link: https://github.com/sponsors/mrikirill
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Prerequisites: getting-started/prerequisites.md
+      - Installation: getting-started/installation.md
+  - Guides:
+      - Configuration & CLI: guides/configuration.md
+      - Troubleshooting: guides/troubleshooting.md
+  - Development:
+      - Building & Contributing: development/building.md
