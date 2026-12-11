@@ -1,5 +1,5 @@
 # Use a base image with Gradle 9.8.1 and JDK 21
-FROM gradle:9.9.2-jdk21 AS builder
+FROM gradle:9.9.3-jdk21 AS builder
 ARG TARGETARCH
 ARG APP_VERSION=1.5.0
 
